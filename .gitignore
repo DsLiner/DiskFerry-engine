@@ -1,0 +1,8 @@
+/build/
+/test-host/out/
+/test-host/objs/
+/test-host/lib.a
+/test-host/test_main
+/test-host/test_blockdev
+/test-host/engine_host
+/test-host/*.log
