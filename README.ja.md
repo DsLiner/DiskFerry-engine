@@ -3,31 +3,24 @@
 
 # DiskFerry NTFS エンジン
 
-> この文書は翻訳です。[英語の原文](README.md)と内容が異なる場合は、英語の原文が優先されます。
+> これは翻訳です。[英語の原文](README.md)と内容が異なる場合は、原文が優先されます。
 
-DiskFerry Android アプリが実行する NTFS エンジン プログラム（アプリ内の `lib/arm64-v8a/libntfs_engine.so`）の
-ソースコードです。アプリをリリースするたびに同じバージョンのタグ（`v1.0.0` など）をここに付けるので、
-そのタグがそのリリースに含まれるエンジンの正確なソースです。
+Android アプリ DiskFerry の中で動く NTFS エンジン（`lib/arm64-v8a/libntfs_engine.so`）のソースコードです。アプリをリリースするたびに、このリポジトリにも同じバージョンのタグ（`v1.0.0` など）を付けます。タグが指すソースは、そのバージョンのアプリに入っているエンジンとまったく同じものです。
 
-エンジンは GNU General Public License バージョン 2、または（任意で）それ以降のバージョンのもとで配布される
-フリーソフトウェアです。`COPYING` を参照してください。エンジンは独立したプログラムです。アプリはエンジンを
-子プロセスとして起動し、ローカル ソケット上のリクエスト/レスポンス プロトコル（`engine.c` の冒頭で説明）
-だけでエンジンと通信します。アプリのユーザー インターフェースはこのプログラムに含まれません。
+エンジンはフリーソフトウェアで、GNU General Public License のバージョン 2、または任意でそれ以降のバージョンの条件に従って利用できます（`COPYING` を参照）。アプリとは別のプログラムです。アプリはエンジンを子プロセスとして起動し、ローカルソケットでリクエストとレスポンスをやり取りするだけです（プロトコルは `engine.c` の冒頭で説明しています）。アプリの画面（UI）は、このプログラムには含まれません。
 
-## 内容
+## 構成
 
-- `ntfs-3g/` — libntfs-3g 2026.11.30（Tuxera Inc. および貢献者）。変更していないライブラリのソースと、
-  Android とデスクトップのテストに使う `config-*.h` ファイル。
-- `engine.c` — ソケット サーバー（プロトコル、ハンドルの管理、プロセスの寿命）。
-- `usb_bot.c`、`usb_uas.c` — Linux usbfs 上の USB マス ストレージ転送（Bulk-Only と USB Attached SCSI）。
-- `blockdev.c`、`partition.c`、`ntfs_bridge.c`、`trace.c` — ブロック キャッシュ、パーティション テーブル、
-  libntfs-3g の上のファイル API、診断トレース。
-- `CMakeLists.txt` — Android 用のビルド スクリプト。
-- `test-host/` — デスクトップのテスト環境（エミュレートした USB ディスク、プロトコルのテスト）。
+- `ntfs-3g/` — libntfs-3g 2026.11.30（Tuxera Inc. とコントリビューター）。ライブラリのソースには手を加えず、Android 用とデスクトップテスト用の `config-*.h` だけを追加しています。
+- `engine.c` — ソケットサーバー。プロトコル、ハンドルの管理、プロセスの起動と終了を受け持ちます。
+- `usb_bot.c`、`usb_uas.c` — Linux の usbfs で USB ストレージと通信する転送層（Bulk-Only と USB Attached SCSI）。
+- `blockdev.c`、`partition.c`、`ntfs_bridge.c`、`trace.c` — ブロックキャッシュ、パーティションテーブル、libntfs-3g を使ったファイル API、診断用のトレース。
+- `CMakeLists.txt` — Android 用のビルドスクリプト。
+- `test-host/` — デスクトップで実行するテスト（仮想 USB ディスク、プロトコルのテスト）。
 
 ## ビルド
 
-アプリと同じく Android 向けに、Android NDK r29（29.0.14206865）でビルドするには:
+アプリと同じように Android 向けにビルドするには、Android NDK r29（29.0.14206865）で次を実行します。
 
     cmake -S . -B build \
       -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
@@ -35,8 +28,6 @@ DiskFerry Android アプリが実行する NTFS エンジン プログラム（�
       -DCMAKE_BUILD_TYPE=RelWithDebInfo
     cmake --build build --target ntfs_engine
 
-できあがる `build/libntfs_engine.so` は実行ファイルです（Android のアプリはネイティブ ライブラリ フォルダの
-プログラムしか実行できず、そのフォルダのファイル名は `lib*.so` でなければなりません）。
+できあがる `build/libntfs_engine.so` は、名前はライブラリのようですが実行ファイルです。Android のアプリが実行できるのはネイティブライブラリのフォルダにあるプログラムだけで、そこに置くファイルの名前は `lib*.so` でなければならないためです。
 
-Linux デスクトップでは、`make -C test-host` でエミュレートした USB ディスクを使うエンジン
-（`test-host/engine_host`）とテスト プログラムをビルドし、`test-host/run_all.sh` でテストを実行します。
+Linux のデスクトップでは、`make -C test-host` で仮想 USB ディスクを使うエンジン（`test-host/engine_host`）とテストプログラムをビルドし、`test-host/run_all.sh` でテストを実行します。

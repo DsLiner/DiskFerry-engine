@@ -3,31 +3,33 @@
 
 # Mesin NTFS DiskFerry
 
-> Ini adalah terjemahan. Jika berbeda dengan [README berbahasa Inggris](README.md), teks bahasa Inggris yang berlaku.
+> Ini adalah terjemahan. Jika ada perbedaan, [versi asli bahasa Inggris](README.md) yang berlaku.
 
-Kode sumber program mesin NTFS yang dijalankan aplikasi Android DiskFerry
-(`lib/arm64-v8a/libntfs_engine.so` di dalam aplikasi). Setiap rilis aplikasi diberi tag di sini dengan versi
-yang sama (`v1.0.0`, ...), sehingga tag tersebut adalah kode sumber persis mesin pada rilis itu.
+Repositori ini berisi kode sumber mesin NTFS yang berjalan di dalam aplikasi Android DiskFerry
+(`lib/arm64-v8a/libntfs_engine.so`). Setiap kali aplikasi dirilis, di sini juga dibuat tag dengan nomor
+versi yang sama (misalnya `v1.0.0`). Kode pada tag itu sama persis dengan mesin yang ada di versi aplikasi
+tersebut.
 
-Mesin ini adalah perangkat lunak bebas di bawah GNU General Public License, versi 2 atau (sesuai pilihan Anda)
-versi yang lebih baru — lihat `COPYING`. Mesin ini program terpisah: aplikasi menjalankannya sebagai proses anak
-dan berkomunikasi dengannya hanya melalui protokol permintaan/respons lewat soket lokal (dijelaskan di awal
-`engine.c`). Antarmuka pengguna aplikasi bukan bagian dari program ini.
+Mesin ini adalah perangkat lunak bebas. Anda boleh menggunakannya sesuai ketentuan GNU General Public
+License versi 2 atau, jika mau, versi mana pun yang lebih baru (lihat `COPYING`). Mesin ini terpisah dari
+aplikasi: aplikasi menjalankannya sebagai proses anak dan hanya bertukar permintaan dan respons lewat soket
+lokal (protokolnya dijelaskan di awal `engine.c`). Antarmuka aplikasi tidak termasuk dalam program ini.
 
 ## Isi
 
-- `ntfs-3g/` — libntfs-3g 2026.11.30 (Tuxera Inc. dan kontributor), sumber pustaka tanpa perubahan beserta
-  file `config-*.h` yang dipakai untuk Android dan untuk pengujian desktop.
-- `engine.c` — server soket (protokol, pencatatan handle, siklus hidup proses).
-- `usb_bot.c`, `usb_uas.c` — transport USB Mass Storage (Bulk-Only dan USB Attached SCSI) di atas usbfs Linux.
-- `blockdev.c`, `partition.c`, `ntfs_bridge.c`, `trace.c` — cache blok, tabel partisi, API file di atas
-  libntfs-3g, jejak diagnostik.
+- `ntfs-3g/` — libntfs-3g 2026.11.30 (Tuxera Inc. dan kontributor). Kode pustakanya tidak diubah; yang
+  ditambahkan hanya file `config-*.h` untuk Android dan untuk pengujian di komputer.
+- `engine.c` — server soket yang menangani protokol, handle, serta mulai dan berakhirnya proses.
+- `usb_bot.c`, `usb_uas.c` — lapisan transport yang berkomunikasi dengan penyimpanan USB lewat usbfs di
+  Linux (Bulk-Only dan USB Attached SCSI).
+- `blockdev.c`, `partition.c`, `ntfs_bridge.c`, `trace.c` — cache blok, tabel partisi, API file berbasis
+  libntfs-3g, dan log diagnostik.
 - `CMakeLists.txt` — skrip build untuk Android.
-- `test-host/` — perangkat uji desktop (disk USB yang diemulasikan, uji protokol).
+- `test-host/` — pengujian yang dijalankan di komputer (disk USB simulasi dan pengujian protokol).
 
-## Build
+## Cara build
 
-Untuk Android, seperti yang dilakukan aplikasi, dengan Android NDK r29 (29.0.14206865):
+Untuk mem-build mesin ini bagi Android seperti di aplikasinya, gunakan Android NDK r29 (29.0.14206865):
 
     cmake -S . -B build \
       -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
@@ -35,8 +37,9 @@ Untuk Android, seperti yang dilakukan aplikasi, dengan Android NDK r29 (29.0.142
       -DCMAKE_BUILD_TYPE=RelWithDebInfo
     cmake --build build --target ntfs_engine
 
-Hasilnya, `build/libntfs_engine.so`, adalah file yang dapat dieksekusi (Android hanya mengizinkan aplikasi
-menjalankan program dari folder pustaka native-nya, dan file di sana harus bernama `lib*.so`).
+Hasilnya, `build/libntfs_engine.so`, dari namanya terlihat seperti pustaka, padahal ini program yang bisa
+dijalankan. Sebab, di Android aplikasi hanya boleh menjalankan program dari folder pustaka native miliknya,
+dan file di folder itu harus bernama `lib*.so`.
 
-Di desktop Linux, `make -C test-host` membangun mesin dengan disk USB yang diemulasikan
-(`test-host/engine_host`) dan program uji; `test-host/run_all.sh` menjalankan pengujian.
+Di komputer Linux, `make -C test-host` mem-build mesin dengan disk USB simulasi (`test-host/engine_host`)
+beserta program pengujiannya, dan `test-host/run_all.sh` menjalankan pengujiannya.
