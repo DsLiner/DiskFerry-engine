@@ -3,31 +3,34 @@
 
 # Moteur NTFS de DiskFerry
 
-> Ceci est une traduction. En cas de différence avec le [README en anglais](README.md), le texte anglais fait foi.
+> Ceci est une traduction. En cas de différence, l'[original en anglais](README.md) fait foi.
 
-Code source du programme moteur NTFS qu'exécute l'appli Android DiskFerry
-(`lib/arm64-v8a/libntfs_engine.so` dans l'appli). Chaque version de l'appli est étiquetée ici avec le même
-numéro (`v1.0.0`, ...) : l'étiquette est donc exactement la source du moteur de cette version.
+Voici le code source du moteur NTFS qui tourne dans l'application Android DiskFerry
+(`lib/arm64-v8a/libntfs_engine.so`). À chaque version de l'application, une étiquette (tag) du même numéro
+est créée ici (par exemple `v1.0.0`) : elle renvoie exactement au code du moteur livré avec cette version.
 
-Le moteur est un logiciel libre sous GNU General Public License, version 2 ou (à votre choix) toute version
-ultérieure — voir `COPYING`. C'est un programme distinct : l'appli le lance comme processus enfant et ne
-communique avec lui que par un protocole requête/réponse sur un socket local (décrit au début de `engine.c`).
-L'interface utilisateur de l'appli ne fait pas partie de ce programme.
+Le moteur est un logiciel libre : vous pouvez l'utiliser selon les termes de la GNU General Public License,
+version 2 ou, si vous préférez, toute version ultérieure (voir `COPYING`). C'est un programme distinct de
+l'application : celle-ci le lance comme processus enfant et se contente d'échanger avec lui des requêtes et
+des réponses sur un socket local (le protocole est expliqué au début de `engine.c`). L'interface de
+l'application ne fait pas partie de ce programme.
 
 ## Contenu
 
-- `ntfs-3g/` — libntfs-3g 2026.11.30 (Tuxera Inc. et contributeurs), sources de la bibliothèque non modifiées,
-  plus les fichiers `config-*.h` utilisés pour Android et pour les tests sur ordinateur.
-- `engine.c` — le serveur de socket (protocole, registre des descripteurs, cycle de vie du processus).
-- `usb_bot.c`, `usb_uas.c` — transports USB Mass Storage (Bulk-Only et USB Attached SCSI) via usbfs de Linux.
+- `ntfs-3g/` — libntfs-3g 2026.11.30 (Tuxera Inc. et contributeurs). Le code de la bibliothèque n'a pas été
+  modifié ; seuls les fichiers `config-*.h` pour Android et pour les tests sur ordinateur ont été ajoutés.
+- `engine.c` — le serveur de sockets : il gère le protocole, les descripteurs (handles) ainsi que le
+  démarrage et l'arrêt du processus.
+- `usb_bot.c`, `usb_uas.c` — la couche de transport qui communique avec le stockage USB par usbfs, sous
+  Linux (Bulk-Only et USB Attached SCSI).
 - `blockdev.c`, `partition.c`, `ntfs_bridge.c`, `trace.c` — cache de blocs, tables de partitions, API de
-  fichiers au-dessus de libntfs-3g, trace de diagnostic.
+  fichiers fondée sur libntfs-3g et trace de diagnostic.
 - `CMakeLists.txt` — le script de compilation pour Android.
-- `test-host/` — banc de test sur ordinateur (disque USB émulé, tests du protocole).
+- `test-host/` — les tests à lancer sur un ordinateur (disque USB simulé et tests du protocole).
 
 ## Compilation
 
-Pour Android, comme le fait l'appli, avec Android NDK r29 (29.0.14206865) :
+Pour compiler le moteur pour Android comme dans l'application, utilisez Android NDK r29 (29.0.14206865) :
 
     cmake -S . -B build \
       -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
@@ -35,8 +38,9 @@ Pour Android, comme le fait l'appli, avec Android NDK r29 (29.0.14206865) :
       -DCMAKE_BUILD_TYPE=RelWithDebInfo
     cmake --build build --target ntfs_engine
 
-Le résultat, `build/libntfs_engine.so`, est un exécutable (Android ne laisse les applis lancer des programmes
-que depuis leur dossier de bibliothèques natives, où les fichiers doivent s'appeler `lib*.so`).
+Le résultat, `build/libntfs_engine.so`, est un exécutable, même si son nom fait penser à une bibliothèque.
+Sous Android, une application ne peut en effet lancer que les programmes de son dossier de bibliothèques
+natives, et les fichiers de ce dossier doivent s'appeler `lib*.so`.
 
-Sur un ordinateur Linux, `make -C test-host` compile le moteur avec un disque USB émulé
-(`test-host/engine_host`) et les programmes de test ; `test-host/run_all.sh` lance les tests.
+Sur un ordinateur sous Linux, `make -C test-host` compile le moteur avec un disque USB simulé
+(`test-host/engine_host`) ainsi que les programmes de test ; `test-host/run_all.sh` lance les tests.
