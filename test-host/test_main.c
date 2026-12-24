@@ -596,6 +596,56 @@ static void enospc_test(void)
 	free(buf);
 }
 
+/* Free space in many small pieces: a large file must still get it. */
+static void scattered_test(void)
+{
+	int64_t total, freeb, after, size;
+	int32_t cl, ver;
+	uint16_t a[512];
+	char p[64];
+	int i, n, r;
+
+	CHECK(do_mkdir("s") == 0, "mkdir s");
+	for (n = 0; n < MAXF - 10; n++) {
+		snprintf(p, sizeof(p), "s/%d", n);
+		r = write_file(p, 1 << 20, 100 + n, 1, 1 << 20);
+		if (r)
+			break;
+	}
+	CHECK(r == -ENOSPC && n > 100, "filled with %d files: %d", n, r);
+	for (i = 0; i < n; i += 2) {
+		snprintf(p, sizeof(p), "s/%d", i);
+		CHECK(nb_delete(V, a, path16(p, a)) == 0, "delete %d", i);
+		mdel(p);
+	}
+	nb_stats(V, &total, &freeb, &cl, &ver);
+	size = freeb / 10 * 9;
+	r = write_file("large.bin", size, 7, 1, 4 << 20);
+	CHECK(r == 0, "%lld MB into %lld MB of scattered space: %d",
+		(long long)size >> 20, (long long)freeb >> 20, r);
+	/* and there is something left for small ones */
+	for (i = 0; i < 20; i++) {
+		snprintf(p, sizeof(p), "small%d", i);
+		CHECK((r = write_file(p, 100000, 50 + i, i & 1, 9000)) == 0, "%s: %d", p, r);
+	}
+	/* too large is still refused at once, with nothing left behind */
+	nb_stats(V, &total, &freeb, &cl, &ver);
+	r = write_file("too large.bin", freeb + (1 << 20), 8, 1, 4 << 20);
+	nb_stats(V, &total, &after, &cl, &ver);
+	CHECK(r == -ENOSPC && after == freeb, "too large: %d, free %lld -> %lld", r,
+		(long long)freeb, (long long)after);
+	verify_tree("scattered");
+	fprintf(stderr, "scattered: %lld MB in one file\n", (long long)size >> 20);
+	CHECK(nb_umount(V) == 0, "umount");
+	bd_invalidate(&BD);
+	V = mount_first_ntfs(NB_MOUNT_RW);
+	if (V) {
+		verify_tree("scattered, after remount");
+		CHECK(nb_umount(V) == 0, "umount 2");
+	}
+	V = NULL;
+}
+
 /* A volume with a hibernation file must fall back to read-only. */
 static void hiber_test(void)
 {
@@ -724,6 +774,13 @@ int main(int argc, char **argv)
 	}
 	if (argc > 6 && !strcmp(argv[6], "enospc")) {
 		enospc_test();
+		bd_free(&BD);
+		mock_usb_close(mock);
+		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);
+		return failures != 0;
+	}
+	if (argc > 6 && !strcmp(argv[6], "scattered")) {
+		scattered_test();
 		bd_free(&BD);
 		mock_usb_close(mock);
 		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);

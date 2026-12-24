@@ -516,7 +516,7 @@ void nb_stats(nb_volume *v, int64_t *total, int64_t *free_bytes,
 	s64 fc = vol->free_clusters;
 
 	*total = (int64_t)vol->nr_clusters * vol->cluster_size;
-	*free_bytes = (NVolFreeSpaceKnown(vol) && fc > 0) ?
+	*free_bytes = (NVolFreeSpaceKnown(vol) && fc >= 0) ?
 			(int64_t)fc * vol->cluster_size : -1;
 	*cluster_size = vol->cluster_size;
 	*version = vol->major_ver * 10 + vol->minor_ver;
@@ -938,6 +938,39 @@ static void unlink_file(nb_file *f)
 		*pp = f->next;
 }
 
+/*
+ * Allocates the clusters of a file up front. A request to the allocator takes
+ * the largest free range out of every 128 MiB of the volume (4 KiB of its
+ * bitmap) and then gives up, although smaller ones are left. Where the free
+ * space is scattered a large file would be refused that way, so ask for less
+ * at a time then: each request goes over the volume again.
+ */
+static int reserve(ntfs_volume *vol, ntfs_attr *na, s64 size)
+{
+	s64 done = 0, step = size;
+
+	while (done < size) {
+		s64 to = size - done > step ? done + step : size;
+
+		errno = 0;
+		if (!ntfs_attr_truncate_solid(na, to)) {
+			done = to;
+			continue;
+		}
+		if (errno != ENOSPC || step <= (1 << 20) ||
+				vol->free_clusters << vol->cluster_size_bits <
+				size - done)
+			return -1;
+		step = (step >> 1) | 0xFFFF;
+		step++;
+		vol->full_zones = 0;
+	}
+	/* The zones it has been through count as full now: look again. */
+	if (size >= (16 << 20))
+		vol->full_zones = 0;
+	return 0;
+}
+
 nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen, int64_t expected_size, int *err)
 {
@@ -993,8 +1026,7 @@ nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		/* allocate the clusters up front, like ntfscp: less fragmentation
 		 * and an early ENOSPC instead of a half written file.
 		 * (Files in compressed folders stay sparse: they fail later.) */
-		errno = 0;
-		if (ntfs_attr_truncate_solid(f->na, expected_size)) {
+		if (reserve(v->vol, f->na, expected_size)) {
 			uint16_t *path;
 			int e = err_or(EIO);
 
