@@ -68,6 +68,8 @@ int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 /* expected_size < 0 when unknown. The file must not exist yet. */
 nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen, int64_t expected_size, int *err);
+/* For reading. ENODATA: the content is not on the volume (a cloud file that was
+ * not downloaded, a link) or stored in a way only Windows can read. */
 nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err);
 int64_t nb_file_size(nb_file *f);
 int64_t nb_read(nb_file *f, int64_t off, void *buf, int64_t len);

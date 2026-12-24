@@ -509,6 +509,33 @@ static void workload(void)
 	verify_tree("after edits");
 }
 
+/* The OneDrive folder of the volume made by Windows: files that were never
+ * downloaded read as zeros and must be refused, the others open. */
+static void cloud_test(void)
+{
+	static const struct { const char *path; int err; const char *start; } want[] = {
+		{ "OneDrive/created-online.txt", ENODATA, NULL },
+		{ "OneDrive/example.txt", 0, "This is an example" },
+		{ "OneDrive/always-keep-on-device.txt", 0, "This is a document" },
+		{ "OneDrive/created-from-desktop-while-online.txt", 0, "this file was" },
+	};
+	uint16_t a[512];
+	int i, err;
+
+	for (i = 0; i < 4; i++) {
+		char buf[32];
+		nb_file *f = nb_open(V, a, u16(want[i].path, a, 512), &err);
+
+		CHECK(err == want[i].err && !f == !!err, "open %s: %d", want[i].path, err);
+		if (!f)
+			continue;
+		CHECK(nb_read(f, 0, buf, sizeof(buf)) == sizeof(buf) &&
+			!memcmp(buf, want[i].start, strlen(want[i].start)),
+			"content of %s", want[i].path);
+		nb_close(f, -1);
+	}
+}
+
 static blkdev BD;
 static bot_dev BOT;
 
@@ -762,6 +789,7 @@ int main(int argc, char **argv)
 			return 1;
 		fprintf(stderr, "after journal reset: reason=%d log: %.300s\n",
 			nb_readonly_reason(V), nb_log_text());
+		cloud_test();
 	}
 	CHECK(nb_readonly_reason(V) == 0, "read-only reason %d\n%s", nb_readonly_reason(V), nb_log_text());
 	if (argc > 6 && !strncmp(argv[6], "existing", 8)) {

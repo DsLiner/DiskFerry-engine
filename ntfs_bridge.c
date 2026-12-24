@@ -1051,6 +1051,29 @@ nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 	return f;
 }
 
+/*
+ * Some files with a reparse point have their content elsewhere: cloud files
+ * that were never downloaded, links, files that Windows compressed or
+ * deduplicated in its newer ways. What their data attribute holds (zeros or
+ * nothing) must not be taken for the content.
+ */
+static int content_elsewhere(ntfs_inode *ni, ntfs_attr *na)
+{
+	REPARSE_POINT *rp;
+	s64 size = 0;
+	int r = 0;
+
+	if (!(ni->flags & FILE_ATTR_REPARSE_POINT))
+		return 0;
+	if ((ni->flags & FILE_ATTR_OFFLINE) || (na->data_flags & ATTR_IS_SPARSE))
+		return 1;
+	rp = ntfs_attr_readall(ni, AT_REPARSE_POINT, AT_UNNAMED, 0, &size);
+	if (rp && size >= (s64)sizeof(rp->reparse_tag))
+		r = (rp->reparse_tag & IO_REPARSE_TAG_IS_ALIAS) != 0;
+	free(rp);
+	return r;
+}
+
 nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err)
 {
 	nb_file *f;
@@ -1077,6 +1100,13 @@ nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err)
 		*err = err_or(EIO);
 		ntfs_inode_close(ni);
 		free(f);
+		return NULL;
+	}
+	if (content_elsewhere(ni, f->na)) {
+		ntfs_attr_close(f->na);
+		ntfs_inode_close(ni);
+		free(f);
+		*err = ENODATA;
 		return NULL;
 	}
 	link_file(v, f);
