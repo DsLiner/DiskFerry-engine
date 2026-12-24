@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "usb_bot.h"
 #include "blockdev.h"
 #include "mock_usb.h"
@@ -131,6 +132,7 @@ static void big_lba(void)
 
 int main(void)
 {
+	mkdir("out", 0755);	/* a fresh checkout has none yet */
 	fuzz(512, 0, 65536);
 	fuzz(4096, 0, 65536);
 	fuzz(512, 0x1DF, 16384);

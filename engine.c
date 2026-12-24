@@ -69,7 +69,7 @@ enum {
 	OP_VOLUME_LABEL, OP_LIST, OP_STAT, OP_FIND_CI, OP_MKDIR, OP_DELETE,
 	OP_RENAME, OP_CREATE, OP_OPEN_FILE, OP_FILE_SIZE, OP_READ, OP_WRITE,
 	OP_CLOSE_FILE, OP_UNMOUNT, OP_DEVICE_STATS, OP_CLOSE_DEVICE, OP_TRACE,
-	OP_TRACE_NOTE, OP_ABORT, OP_PING, OP_SHUTDOWN,
+	OP_TRACE_NOTE, OP_ABORT, OP_PING, OP_SHUTDOWN, OP_SET_FLAGS,
 	OP_TEST_FD = 99,	/* host tests only */
 };
 
@@ -1147,6 +1147,28 @@ static void h_rename(struct ctx *x, struct rd *r, struct mbuf *o)
 	mb_i32(o, e);
 }
 
+static void h_set_flags(struct ctx *x, struct rd *r, struct mbuf *o)
+{
+	nb_volume *v = get_vol(x, rd_i64(r), NULL);
+	uint16_t *path;
+	uint32_t flags;
+	int plen, e;
+
+	rd_wstr(r, &path, &plen);
+	flags = (uint32_t)rd_i32(r);
+	if (!v || r->bad || !path) {
+		e = v ? -EINVAL : -EBADF;
+		if (v)
+			set_error(x, EINVAL, "bad request");
+	} else {
+		e = nb_set_flags(v, path, plen, flags);
+		if (e)
+			set_error(x, -e, "setting the flags failed");
+	}
+	free(path);
+	mb_i32(o, e);
+}
+
 static void put_file_handle(struct ctx *x, struct mbuf *o, nb_file *f,
 		int vidx)
 {
@@ -1417,6 +1439,7 @@ static handler find_handler(int op, int *locked)
 	case OP_MKDIR: return h_mkdir;
 	case OP_DELETE: return h_delete;
 	case OP_RENAME: return h_rename;
+	case OP_SET_FLAGS: return h_set_flags;
 	case OP_CREATE: return h_create;
 	case OP_OPEN_FILE: return h_open_file;
 	case OP_FILE_SIZE: return h_file_size;

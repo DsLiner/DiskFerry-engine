@@ -5,4 +5,5 @@
 /test-host/test_main
 /test-host/test_blockdev
 /test-host/engine_host
+/test-host/mkjunction
 /test-host/*.log

@@ -397,6 +397,108 @@ static int path16(const char *p, uint16_t *o)
 	return u16(full, o, 512);
 }
 
+/* hidden, system and read-only, as a copy takes them over from its original */
+static void check_flags(const char *phase)
+{
+	static const struct { const char *path; uint32_t flags; int64_t mtime; } want[] = {
+		{ "flags/desktop.ini", NB_F_HIDDEN | NB_F_SYSTEM, 1700000021000LL },
+		{ "flags/read only.txt", NB_F_READONLY, 1700000022000LL },
+		{ "flags/plain again.txt", 0, 1700000023000LL },
+		{ "flags/own icon", NB_F_DIR | NB_F_READONLY, -1 },
+	};
+	uint16_t a[512];
+	uint32_t fl;
+	int64_t sz, mt;
+	int i, k, r;
+
+	L.n = 0;
+	r = nb_list(V, a, path16("flags", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 4, "[%s] list flags: %d, %d", phase, r, L.n);
+	for (i = 0; i < 4; i++) {
+		r = nb_stat(V, a, path16(want[i].path, a), &fl, &sz, &mt);
+		CHECK(r == 0 && fl == want[i].flags, "[%s] flags of %s: %d, %x",
+			phase, want[i].path, r, fl);
+		CHECK(want[i].mtime < 0 || mt == want[i].mtime, "[%s] mtime of %s: %lld",
+			phase, want[i].path, (long long)mt);
+		for (k = 0; k < L.n; k++)
+			if (!strcmp(L.names[k], want[i].path + 6))
+				CHECK(L.flags[k] == want[i].flags, "[%s] listed flags of %s: %x",
+					phase, want[i].path, L.flags[k]);
+	}
+}
+
+static int set_flags(const char *path, uint32_t flags)
+{
+	uint16_t a[512];
+
+	return nb_set_flags(V, a, path16(path, a), flags);
+}
+
+static void flags_test(void)
+{
+	CHECK(do_mkdir("flags") == 0, "mkdir flags");
+	CHECK(do_mkdir("flags/own icon") == 0, "mkdir own icon");
+	CHECK(write_file("flags/desktop.ini", 95, 21, 1, 100) == 0, "desktop.ini");
+	CHECK(write_file("flags/read only.txt", 9000, 22, 1, 4096) == 0, "read only");
+	CHECK(write_file("flags/plain again.txt", 10, 23, 1, 100) == 0, "plain");
+	CHECK(set_flags("flags/desktop.ini", NB_F_HIDDEN | NB_F_SYSTEM) == 0, "hide");
+	CHECK(set_flags("flags/read only.txt", NB_F_READONLY) == 0, "read-only");
+	CHECK(set_flags("flags/plain again.txt", NB_F_HIDDEN) == 0, "hide 2");
+	CHECK(set_flags("flags/plain again.txt", NB_F_DIR | NB_F_REPARSE) == 0, "show again");
+	CHECK(set_flags("flags/own icon", NB_F_READONLY) == 0, "folder");
+	CHECK(set_flags("flags/missing", 0) == -ENOENT, "missing");
+	check_flags("after setting");
+}
+
+static int move(const char *from, const char *dir, const char *name)
+{
+	uint16_t a[512], d[512], n[256];
+	int al = path16(from, a), dl = path16(dir, d);
+
+	return nb_rename(V, a, al, d, dl, n, u16(name, n, 256));
+}
+
+/* While a file is written nothing else may change it: closing it would undo
+ * that, or worse, write back an entry that is no longer true. */
+static void busy_test(void)
+{
+	uint16_t a[512], d[512], n[32];
+	uint8_t buf[5000];
+	uint32_t fl;
+	int64_t sz, mt;
+	int al, dl, err = 0, r;
+	nb_file *f;
+
+	al = path16("flags/being written", a);
+	dl = path16("flags", d);
+	f = nb_create(V, d, dl, n, u16("being written", n, 32), sizeof(buf), &err);
+	CHECK(f != NULL, "create: %d", err);
+	if (!f)
+		return;
+	r = set_flags("flags/being written", NB_F_HIDDEN);
+	CHECK(r == -EBUSY, "flags of a file that is being written: %d", r);
+	r = move("flags/being written", "", "moved");
+	CHECK(r == -EBUSY, "moving it: %d", r);
+	r = nb_delete(V, a, al);
+	CHECK(r == -EBUSY, "deleting it: %d", r);
+	gen(24, 0, buf, sizeof(buf));
+	CHECK(nb_write(f, buf, sizeof(buf)) == 0, "write");
+	CHECK(nb_close(f, 1700000024000LL) == 0, "close");
+	madd("flags/being written", 0, sizeof(buf), 24);
+	r = set_flags("flags/being written", NB_F_HIDDEN);
+	CHECK(r == 0 && !nb_stat(V, a, al, &fl, &sz, &mt) && fl == NB_F_HIDDEN &&
+		sz == sizeof(buf), "flags afterwards: %d, %x", r, fl);
+	CHECK((r = move("flags/being written", "", "moved")) == 0, "moving it afterwards: %d", r);
+	mrename("flags/being written", "moved");
+	/* reading does not keep anyone from changing it */
+	f = nb_open(V, a, path16("moved", a), &err);
+	CHECK(f != NULL, "open: %d", err);
+	CHECK((r = set_flags("moved", 0)) == 0, "flags of an open file: %d", r);
+	if (f)
+		CHECK(nb_close(f, -1) == 0, "close 2");
+	CHECK(nb_stat(V, a, path16("moved", a), &fl, &sz, &mt) == 0 && fl == 0, "they last: %x", fl);
+}
+
 static void workload(void)
 {
 	uint16_t a[512], b[512], c[256];
@@ -506,7 +608,43 @@ static void workload(void)
 	al = path16("del_dir", a); CHECK(nb_delete(V, a, al) == 0, "rm del_dir");
 	mdel("del_dir/sub/b"); mdel("del_dir/sub"); mdel("del_dir/a"); mdel("del_dir");
 
+	flags_test();
+	busy_test();
+
 	verify_tree("after edits");
+}
+
+/* The OneDrive folder of the volume made by Windows: files that were never
+ * downloaded read as zeros and must be refused, the others open. */
+static void cloud_test(void)
+{
+	static const struct { const char *path; int err; const char *start; } want[] = {
+		{ "OneDrive/created-online.txt", ENODATA, NULL },
+		{ "OneDrive/example.txt", 0, "This is an example" },
+		{ "OneDrive/always-keep-on-device.txt", 0, "This is a document" },
+		{ "OneDrive/created-from-desktop-while-online.txt", 0, "this file was" },
+	};
+	uint16_t a[512];
+	uint32_t fl = 0;
+	int64_t sz, mt;
+	int i, err;
+
+	/* its folders have a reparse point like links do, but they are none */
+	CHECK(nb_stat(V, a, u16("OneDrive", a, 512), &fl, &sz, &mt) == 0 &&
+		(fl & NB_F_DIR) && (fl & NB_F_REPARSE) && !(fl & NB_F_LINK),
+		"flags of OneDrive: %x", fl);
+	for (i = 0; i < 4; i++) {
+		char buf[32];
+		nb_file *f = nb_open(V, a, u16(want[i].path, a, 512), &err);
+
+		CHECK(err == want[i].err && !f == !!err, "open %s: %d", want[i].path, err);
+		if (!f)
+			continue;
+		CHECK(nb_read(f, 0, buf, sizeof(buf)) == sizeof(buf) &&
+			!memcmp(buf, want[i].start, strlen(want[i].start)),
+			"content of %s", want[i].path);
+		nb_close(f, -1);
+	}
 }
 
 static blkdev BD;
@@ -594,6 +732,97 @@ static void enospc_test(void)
 	}
 	V = NULL;
 	free(buf);
+}
+
+/* Free space in many small pieces: a large file must still get it. */
+static void scattered_test(void)
+{
+	int64_t total, freeb, after, size;
+	int32_t cl, ver;
+	uint16_t a[512];
+	char p[64];
+	int i, n, r;
+
+	CHECK(do_mkdir("s") == 0, "mkdir s");
+	for (n = 0; n < MAXF - 10; n++) {
+		snprintf(p, sizeof(p), "s/%d", n);
+		r = write_file(p, 1 << 20, 100 + n, 1, 1 << 20);
+		if (r)
+			break;
+	}
+	CHECK(r == -ENOSPC && n > 100, "filled with %d files: %d", n, r);
+	for (i = 0; i < n; i += 2) {
+		snprintf(p, sizeof(p), "s/%d", i);
+		CHECK(nb_delete(V, a, path16(p, a)) == 0, "delete %d", i);
+		mdel(p);
+	}
+	nb_stats(V, &total, &freeb, &cl, &ver);
+	size = freeb / 10 * 9;
+	r = write_file("large.bin", size, 7, 1, 4 << 20);
+	CHECK(r == 0, "%lld MB into %lld MB of scattered space: %d",
+		(long long)size >> 20, (long long)freeb >> 20, r);
+	/* and there is something left for small ones */
+	for (i = 0; i < 20; i++) {
+		snprintf(p, sizeof(p), "small%d", i);
+		CHECK((r = write_file(p, 100000, 50 + i, i & 1, 9000)) == 0, "%s: %d", p, r);
+	}
+	/* too large is still refused at once, with nothing left behind */
+	nb_stats(V, &total, &freeb, &cl, &ver);
+	r = write_file("too large.bin", freeb + (1 << 20), 8, 1, 4 << 20);
+	nb_stats(V, &total, &after, &cl, &ver);
+	CHECK(r == -ENOSPC && after == freeb, "too large: %d, free %lld -> %lld", r,
+		(long long)freeb, (long long)after);
+	verify_tree("scattered");
+	fprintf(stderr, "scattered: %lld MB in one file\n", (long long)size >> 20);
+	CHECK(nb_umount(V) == 0, "umount");
+	bd_invalidate(&BD);
+	V = mount_first_ntfs(NB_MOUNT_RW);
+	if (V) {
+		verify_tree("scattered, after remount");
+		CHECK(nb_umount(V) == 0, "umount 2");
+	}
+	V = NULL;
+}
+
+/* "Junction" in the top folder is a link to a folder elsewhere (mkjunction).
+ * It can be moved, renamed and deleted, but nothing goes into it: Windows
+ * would never show that. */
+static void link_test(void)
+{
+	static const uint32_t want = NB_F_DIR | NB_F_REPARSE | NB_F_LINK;
+	uint16_t a[512];
+	uint32_t fl = 0;
+	int64_t sz, mt;
+	int r;
+
+	L.n = 0;
+	r = nb_list(V, a, path16("", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 1 && !strcmp(L.names[0], "Junction") && L.flags[0] == want,
+		"listed: %d, %d entries, %s %x", r, L.n, L.names[0], L.flags[0]);
+	r = nb_stat(V, a, path16("Junction", a), &fl, &sz, &mt);
+	CHECK(r == 0 && fl == want, "flags: %d, %x", r, fl);
+	L.n = 0;
+	r = nb_list(V, a, path16("Junction", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 0, "it is empty: %d, %d entries", r, L.n);
+
+	CHECK((r = do_mkdir("Junction/x")) == -ENOTDIR, "a folder in it: %d", r);
+	CHECK((r = write_file("Junction/x", 10, 1, 1, 100)) == -ENOTDIR, "a file in it: %d", r);
+	CHECK(do_mkdir("folder") == 0, "mkdir");
+	CHECK(write_file("folder/a", 5000, 2, 1, 4096) == 0, "write");
+	CHECK((r = move("folder/a", "Junction", "a")) == -ENOTDIR, "a file moved into it: %d", r);
+
+	CHECK((r = move("Junction", "folder", "renamed")) == 0, "move and rename: %d", r);
+	CHECK(nb_umount(V) == 0, "umount");
+	bd_invalidate(&BD);
+	V = mount_first_ntfs(NB_MOUNT_RW);
+	if (!V)
+		return;
+	r = nb_stat(V, a, path16("folder/renamed", a), &fl, &sz, &mt);
+	CHECK(r == 0 && fl == want, "flags after moving: %d, %x", r, fl);
+	CHECK((r = nb_delete(V, a, path16("folder/renamed", a))) == 0, "delete: %d", r);
+	verify_tree("links");
+	CHECK(nb_umount(V) == 0, "umount 2");
+	V = NULL;
 }
 
 /* A volume with a hibernation file must fall back to read-only. */
@@ -712,6 +941,7 @@ int main(int argc, char **argv)
 			return 1;
 		fprintf(stderr, "after journal reset: reason=%d log: %.300s\n",
 			nb_readonly_reason(V), nb_log_text());
+		cloud_test();
 	}
 	CHECK(nb_readonly_reason(V) == 0, "read-only reason %d\n%s", nb_readonly_reason(V), nb_log_text());
 	if (argc > 6 && !strncmp(argv[6], "existing", 8)) {
@@ -724,6 +954,20 @@ int main(int argc, char **argv)
 	}
 	if (argc > 6 && !strcmp(argv[6], "enospc")) {
 		enospc_test();
+		bd_free(&BD);
+		mock_usb_close(mock);
+		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);
+		return failures != 0;
+	}
+	if (argc > 6 && !strcmp(argv[6], "scattered")) {
+		scattered_test();
+		bd_free(&BD);
+		mock_usb_close(mock);
+		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);
+		return failures != 0;
+	}
+	if (argc > 6 && !strcmp(argv[6], "links")) {
+		link_test();
 		bd_free(&BD);
 		mock_usb_close(mock);
 		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);
@@ -759,6 +1003,7 @@ int main(int argc, char **argv)
 	V = mount_first_ntfs(NB_MOUNT_RW);
 	if (V) {
 		verify_tree("after remount");
+		check_flags("after remount");
 		r = nb_umount(V);
 		CHECK(r == 0, "umount 2: %d", r);
 	}
@@ -768,6 +1013,7 @@ int main(int argc, char **argv)
 	if (V) {
 		CHECK(nb_readonly_reason(V) == NB_RO_REQUESTED, "ro reason");
 		CHECK(do_mkdir("ro_test") == -EROFS, "mkdir on ro mount");
+		CHECK(set_flags("flags/desktop.ini", 0) == -EROFS, "flags on ro mount");
 		verify_tree("read-only");
 		nb_umount(V);
 	}

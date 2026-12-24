@@ -516,7 +516,7 @@ void nb_stats(nb_volume *v, int64_t *total, int64_t *free_bytes,
 	s64 fc = vol->free_clusters;
 
 	*total = (int64_t)vol->nr_clusters * vol->cluster_size;
-	*free_bytes = (NVolFreeSpaceKnown(vol) && fc > 0) ?
+	*free_bytes = (NVolFreeSpaceKnown(vol) && fc >= 0) ?
 			(int64_t)fc * vol->cluster_size : -1;
 	*cluster_size = vol->cluster_size;
 	*version = vol->major_ver * 10 + vol->minor_ver;
@@ -732,6 +732,25 @@ static void free_dir(struct dcollect *c)
 	free(c->names);
 }
 
+/*
+ * A symbolic link or a junction. Other reparse points (cloud files and
+ * folders, WOF, dedup) mark the file itself.
+ */
+static int is_link(ntfs_inode *ni)
+{
+	REPARSE_POINT *rp;
+	s64 size = 0;
+	int r;
+
+	if (!(ni->flags & FILE_ATTR_REPARSE_POINT))
+		return 0;
+	rp = ntfs_attr_readall(ni, AT_REPARSE_POINT, AT_UNNAMED, 0, &size);
+	r = rp && size >= (s64)sizeof(rp->reparse_tag) &&
+		(rp->reparse_tag & IO_REPARSE_TAG_IS_ALIAS);
+	free(rp);
+	return r;
+}
+
 static uint32_t inode_flags(ntfs_inode *ni)
 {
 	uint32_t f = 0;
@@ -744,6 +763,8 @@ static uint32_t inode_flags(ntfs_inode *ni)
 		f |= NB_F_SYSTEM;
 	if (ni->flags & FILE_ATTR_REPARSE_POINT)
 		f |= NB_F_REPARSE;
+	if (is_link(ni))
+		f |= NB_F_LINK;
 	if (ni->flags & FILE_ATTR_READONLY)
 		f |= NB_F_READONLY;
 	return f;
@@ -875,7 +896,8 @@ static ntfs_inode *open_parent_for_create(nb_volume *v, const uint16_t *dir,
 	dir_ni = walk(v->vol, dir, dlen, err);
 	if (!dir_ni)
 		return NULL;
-	if (!is_dir(dir_ni)) {
+	/* Windows would never show what is put into a link itself. */
+	if (!is_dir(dir_ni) || is_link(dir_ni)) {
 		ntfs_inode_close(dir_ni);
 		*err = ENOTDIR;
 		return NULL;
@@ -921,6 +943,55 @@ int nb_mkdir(nb_volume *v, const uint16_t *dir, int dlen,
 	return -err;
 }
 
+/*
+ * A file that is being written has its inode in memory until it is closed.
+ * What is changed through a second one meanwhile would be lost then, or worse,
+ * the old entry would be written back over the new one.
+ */
+static int being_written(nb_volume *v, const ntfs_inode *ni)
+{
+	const nb_file *f;
+
+	for (f = v->files; f; f = f->next)
+		if (f->writable && f->ni->mft_no == ni->mft_no)
+			return 1;
+	return 0;
+}
+
+int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags)
+{
+	FILE_ATTR_FLAGS f;
+	ntfs_inode *ni;
+	int err;
+
+	if (NVolReadOnly(v->vol))
+		return -EROFS;
+	ni = walk(v->vol, path, plen, &err);
+	if (!ni)
+		return -err;
+	if (ni->mft_no < FILE_first_user || being_written(v, ni)) {
+		err = ni->mft_no < FILE_first_user ? EPERM : EBUSY;
+		ntfs_inode_close(ni);
+		return -err;
+	}
+	f = ni->flags & ~(FILE_ATTR_HIDDEN | FILE_ATTR_SYSTEM |
+			FILE_ATTR_READONLY);
+	if (flags & NB_F_HIDDEN)
+		f |= FILE_ATTR_HIDDEN;
+	if (flags & NB_F_SYSTEM)
+		f |= FILE_ATTR_SYSTEM;
+	if (flags & NB_F_READONLY)
+		f |= FILE_ATTR_READONLY;
+	if (f != ni->flags) {
+		ni->flags = f;
+		ntfs_inode_update_times(ni, NTFS_UPDATE_CTIME);
+		NInoSetDirty(ni);
+		NInoFileNameSetDirty(ni);	/* the folder's index has them too */
+	}
+	errno = 0;
+	return ntfs_inode_close(ni) ? -err_or(EIO) : 0;
+}
+
 static void link_file(nb_volume *v, nb_file *f)
 {
 	f->v = v;
@@ -936,6 +1007,39 @@ static void unlink_file(nb_file *f)
 		pp = &(*pp)->next;
 	if (*pp)
 		*pp = f->next;
+}
+
+/*
+ * Allocates the clusters of a file up front. A request to the allocator takes
+ * the largest free range out of every 128 MiB of the volume (4 KiB of its
+ * bitmap) and then gives up, although smaller ones are left. Where the free
+ * space is scattered a large file would be refused that way, so ask for less
+ * at a time then: each request goes over the volume again.
+ */
+static int reserve(ntfs_volume *vol, ntfs_attr *na, s64 size)
+{
+	s64 done = 0, step = size;
+
+	while (done < size) {
+		s64 to = size - done > step ? done + step : size;
+
+		errno = 0;
+		if (!ntfs_attr_truncate_solid(na, to)) {
+			done = to;
+			continue;
+		}
+		if (errno != ENOSPC || step <= (1 << 20) ||
+				vol->free_clusters << vol->cluster_size_bits <
+				size - done)
+			return -1;
+		step = (step >> 1) | 0xFFFF;
+		step++;
+		vol->full_zones = 0;
+	}
+	/* The zones it has been through count as full now: look again. */
+	if (size >= (16 << 20))
+		vol->full_zones = 0;
+	return 0;
 }
 
 nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
@@ -993,8 +1097,7 @@ nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		/* allocate the clusters up front, like ntfscp: less fragmentation
 		 * and an early ENOSPC instead of a half written file.
 		 * (Files in compressed folders stay sparse: they fail later.) */
-		errno = 0;
-		if (ntfs_attr_truncate_solid(f->na, expected_size)) {
+		if (reserve(v->vol, f->na, expected_size)) {
 			uint16_t *path;
 			int e = err_or(EIO);
 
@@ -1017,6 +1120,20 @@ nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 	}
 	link_file(v, f);
 	return f;
+}
+
+/*
+ * Some files with a reparse point have their content elsewhere: cloud files
+ * that were never downloaded, links, files that Windows compressed or
+ * deduplicated in its newer ways. What their data attribute holds (zeros or
+ * nothing) must not be taken for the content.
+ */
+static int content_elsewhere(ntfs_inode *ni, ntfs_attr *na)
+{
+	if (!(ni->flags & FILE_ATTR_REPARSE_POINT))
+		return 0;
+	return (ni->flags & FILE_ATTR_OFFLINE) ||
+		(na->data_flags & ATTR_IS_SPARSE) || is_link(ni);
 }
 
 nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err)
@@ -1045,6 +1162,13 @@ nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err)
 		*err = err_or(EIO);
 		ntfs_inode_close(ni);
 		free(f);
+		return NULL;
+	}
+	if (content_elsewhere(ni, f->na)) {
+		ntfs_attr_close(f->na);
+		ntfs_inode_close(ni);
+		free(f);
+		*err = ENODATA;
 		return NULL;
 	}
 	link_file(v, f);
@@ -1152,9 +1276,10 @@ static int delete_name(nb_volume *v, const uint16_t *path, int plen,
 	ni = walk(v->vol, path, plen, &err);
 	if (!ni)
 		return -err;
-	if (ni->mft_no < FILE_first_user) {
+	if (ni->mft_no < FILE_first_user || being_written(v, ni)) {
+		err = ni->mft_no < FILE_first_user ? EPERM : EBUSY;
 		ntfs_inode_close(ni);
-		return -EPERM;
+		return -err;
 	}
 	if (check_empty && is_dir(ni)) {
 		errno = 0;
@@ -1277,14 +1402,15 @@ int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 	if (!ni)
 		return -err;
 	inum = ni->mft_no;
+	err = inum < FILE_first_user ? EPERM : being_written(v, ni) ? EBUSY : 0;
 	ntfs_inode_close(ni);
-	if (inum < FILE_first_user)
-		return -EPERM;
+	if (err)
+		return -err;
 
 	dir_ni = walk(v->vol, dst_dir, dlen, &err);
 	if (!dir_ni)
 		return -err;
-	if (!is_dir(dir_ni)) {
+	if (!is_dir(dir_ni) || is_link(dir_ni)) {
 		ntfs_inode_close(dir_ni);
 		return -ENOTDIR;
 	}

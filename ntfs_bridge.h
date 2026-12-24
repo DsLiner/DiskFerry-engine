@@ -22,6 +22,8 @@ typedef struct nb_file nb_file;
 #define NB_F_REPARSE	0x08
 #define NB_F_READONLY	0x10
 #define NB_F_UNKNOWN	0x20	/* inode could not be opened */
+#define NB_F_LINK	0x40	/* stands for another file or folder (symbolic link,
+				 * junction): the content is there, not here */
 
 /* why a read-write mount fell back to read-only */
 #define NB_RO_REQUESTED		1
@@ -60,14 +62,22 @@ int nb_find_ci(nb_volume *v, const uint16_t *dir, int dlen,
 
 int nb_mkdir(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen);
+/* Deleting, renaming and setting flags fail with EBUSY for a file that is
+ * still being written (nb_create ... nb_close). */
 int nb_delete(nb_volume *v, const uint16_t *path, int plen);
 int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 		const uint16_t *dst_dir, int dlen, const uint16_t *name,
 		int nlen);
 
+/* Sets hidden, system and read-only (NB_F_*) as given, for a copy that is to
+ * look like its original; other bits are ignored. */
+int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags);
+
 /* expected_size < 0 when unknown. The file must not exist yet. */
 nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen, int64_t expected_size, int *err);
+/* For reading. ENODATA: the content is not on the volume (a cloud file that was
+ * not downloaded, a link) or stored in a way only Windows can read. */
 nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err);
 int64_t nb_file_size(nb_file *f);
 int64_t nb_read(nb_file *f, int64_t off, void *buf, int64_t len);
