@@ -732,6 +732,25 @@ static void free_dir(struct dcollect *c)
 	free(c->names);
 }
 
+/*
+ * A symbolic link or a junction. Other reparse points (cloud files and
+ * folders, WOF, dedup) mark the file itself.
+ */
+static int is_link(ntfs_inode *ni)
+{
+	REPARSE_POINT *rp;
+	s64 size = 0;
+	int r;
+
+	if (!(ni->flags & FILE_ATTR_REPARSE_POINT))
+		return 0;
+	rp = ntfs_attr_readall(ni, AT_REPARSE_POINT, AT_UNNAMED, 0, &size);
+	r = rp && size >= (s64)sizeof(rp->reparse_tag) &&
+		(rp->reparse_tag & IO_REPARSE_TAG_IS_ALIAS);
+	free(rp);
+	return r;
+}
+
 static uint32_t inode_flags(ntfs_inode *ni)
 {
 	uint32_t f = 0;
@@ -744,6 +763,8 @@ static uint32_t inode_flags(ntfs_inode *ni)
 		f |= NB_F_SYSTEM;
 	if (ni->flags & FILE_ATTR_REPARSE_POINT)
 		f |= NB_F_REPARSE;
+	if (is_link(ni))
+		f |= NB_F_LINK;
 	if (ni->flags & FILE_ATTR_READONLY)
 		f |= NB_F_READONLY;
 	return f;
@@ -875,7 +896,8 @@ static ntfs_inode *open_parent_for_create(nb_volume *v, const uint16_t *dir,
 	dir_ni = walk(v->vol, dir, dlen, err);
 	if (!dir_ni)
 		return NULL;
-	if (!is_dir(dir_ni)) {
+	/* Windows would never show what is put into a link itself. */
+	if (!is_dir(dir_ni) || is_link(dir_ni)) {
 		ntfs_inode_close(dir_ni);
 		*err = ENOTDIR;
 		return NULL;
@@ -1092,19 +1114,10 @@ nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
  */
 static int content_elsewhere(ntfs_inode *ni, ntfs_attr *na)
 {
-	REPARSE_POINT *rp;
-	s64 size = 0;
-	int r = 0;
-
 	if (!(ni->flags & FILE_ATTR_REPARSE_POINT))
 		return 0;
-	if ((ni->flags & FILE_ATTR_OFFLINE) || (na->data_flags & ATTR_IS_SPARSE))
-		return 1;
-	rp = ntfs_attr_readall(ni, AT_REPARSE_POINT, AT_UNNAMED, 0, &size);
-	if (rp && size >= (s64)sizeof(rp->reparse_tag))
-		r = (rp->reparse_tag & IO_REPARSE_TAG_IS_ALIAS) != 0;
-	free(rp);
-	return r;
+	return (ni->flags & FILE_ATTR_OFFLINE) ||
+		(na->data_flags & ATTR_IS_SPARSE) || is_link(ni);
 }
 
 nb_file *nb_open(nb_volume *v, const uint16_t *path, int plen, int *err)
@@ -1379,7 +1392,7 @@ int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 	dir_ni = walk(v->vol, dst_dir, dlen, &err);
 	if (!dir_ni)
 		return -err;
-	if (!is_dir(dir_ni)) {
+	if (!is_dir(dir_ni) || is_link(dir_ni)) {
 		ntfs_inode_close(dir_ni);
 		return -ENOTDIR;
 	}

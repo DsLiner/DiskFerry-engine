@@ -32,7 +32,14 @@ test_blockdev: test_blockdev.c $(OURSRC) lib.a
 engine_host: $(CPP)/engine.c $(OURSRC) lib.a
 	$(CC) $(CFLAGS) -DNB_HOST_TEST -o $@ $(CPP)/engine.c $(OURSRC) lib.a -lpthread
 
+# For one test (run_all.sh), not part of "all": it needs the desktop build of
+# libntfs-3g that comes with the ntfs-3g tools.
+HOST3G ?= /opt/ntfs3g-host
+mkjunction: mkjunction.c
+	$(CC) -g -O1 -DHAVE_CONFIG_H -I$(NTFS) -I$(HOST3G)/include/ntfs-3g -Wall -Wno-address-of-packed-member \
+		-o $@ $< $(HOST3G)/lib/libntfs-3g.a
+
 clean:
-	rm -rf objs lib.a test_main test_blockdev engine_host out
+	rm -rf objs lib.a test_main test_blockdev engine_host mkjunction out
 
 .PHONY: all clean

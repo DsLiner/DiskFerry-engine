@@ -575,8 +575,14 @@ static void cloud_test(void)
 		{ "OneDrive/created-from-desktop-while-online.txt", 0, "this file was" },
 	};
 	uint16_t a[512];
+	uint32_t fl = 0;
+	int64_t sz, mt;
 	int i, err;
 
+	/* its folders have a reparse point like links do, but they are none */
+	CHECK(nb_stat(V, a, u16("OneDrive", a, 512), &fl, &sz, &mt) == 0 &&
+		(fl & NB_F_DIR) && (fl & NB_F_REPARSE) && !(fl & NB_F_LINK),
+		"flags of OneDrive: %x", fl);
 	for (i = 0; i < 4; i++) {
 		char buf[32];
 		nb_file *f = nb_open(V, a, u16(want[i].path, a, 512), &err);
@@ -728,6 +734,55 @@ static void scattered_test(void)
 	V = NULL;
 }
 
+static int move(const char *from, const char *dir, const char *name)
+{
+	uint16_t a[512], d[512], n[256];
+	int al = path16(from, a), dl = path16(dir, d);
+
+	return nb_rename(V, a, al, d, dl, n, u16(name, n, 256));
+}
+
+/* "Junction" in the top folder is a link to a folder elsewhere (mkjunction).
+ * It can be moved, renamed and deleted, but nothing goes into it: Windows
+ * would never show that. */
+static void link_test(void)
+{
+	static const uint32_t want = NB_F_DIR | NB_F_REPARSE | NB_F_LINK;
+	uint16_t a[512];
+	uint32_t fl = 0;
+	int64_t sz, mt;
+	int r;
+
+	L.n = 0;
+	r = nb_list(V, a, path16("", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 1 && !strcmp(L.names[0], "Junction") && L.flags[0] == want,
+		"listed: %d, %d entries, %s %x", r, L.n, L.names[0], L.flags[0]);
+	r = nb_stat(V, a, path16("Junction", a), &fl, &sz, &mt);
+	CHECK(r == 0 && fl == want, "flags: %d, %x", r, fl);
+	L.n = 0;
+	r = nb_list(V, a, path16("Junction", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 0, "it is empty: %d, %d entries", r, L.n);
+
+	CHECK((r = do_mkdir("Junction/x")) == -ENOTDIR, "a folder in it: %d", r);
+	CHECK((r = write_file("Junction/x", 10, 1, 1, 100)) == -ENOTDIR, "a file in it: %d", r);
+	CHECK(do_mkdir("folder") == 0, "mkdir");
+	CHECK(write_file("folder/a", 5000, 2, 1, 4096) == 0, "write");
+	CHECK((r = move("folder/a", "Junction", "a")) == -ENOTDIR, "a file moved into it: %d", r);
+
+	CHECK((r = move("Junction", "folder", "renamed")) == 0, "move and rename: %d", r);
+	CHECK(nb_umount(V) == 0, "umount");
+	bd_invalidate(&BD);
+	V = mount_first_ntfs(NB_MOUNT_RW);
+	if (!V)
+		return;
+	r = nb_stat(V, a, path16("folder/renamed", a), &fl, &sz, &mt);
+	CHECK(r == 0 && fl == want, "flags after moving: %d, %x", r, fl);
+	CHECK((r = nb_delete(V, a, path16("folder/renamed", a))) == 0, "delete: %d", r);
+	verify_tree("links");
+	CHECK(nb_umount(V) == 0, "umount 2");
+	V = NULL;
+}
+
 /* A volume with a hibernation file must fall back to read-only. */
 static void hiber_test(void)
 {
@@ -864,6 +919,13 @@ int main(int argc, char **argv)
 	}
 	if (argc > 6 && !strcmp(argv[6], "scattered")) {
 		scattered_test();
+		bd_free(&BD);
+		mock_usb_close(mock);
+		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);
+		return failures != 0;
+	}
+	if (argc > 6 && !strcmp(argv[6], "links")) {
+		link_test();
 		bd_free(&BD);
 		mock_usb_close(mock);
 		fprintf(stderr, failures ? "RESULT: %d FAILURES\n" : "RESULT: OK\n", failures);

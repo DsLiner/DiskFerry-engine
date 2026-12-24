@@ -22,6 +22,8 @@ typedef struct nb_file nb_file;
 #define NB_F_REPARSE	0x08
 #define NB_F_READONLY	0x10
 #define NB_F_UNKNOWN	0x20	/* inode could not be opened */
+#define NB_F_LINK	0x40	/* stands for another file or folder (symbolic link,
+				 * junction): the content is there, not here */
 
 /* why a read-write mount fell back to read-only */
 #define NB_RO_REQUESTED		1
