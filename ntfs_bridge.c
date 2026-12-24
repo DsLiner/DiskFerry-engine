@@ -921,6 +921,39 @@ int nb_mkdir(nb_volume *v, const uint16_t *dir, int dlen,
 	return -err;
 }
 
+int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags)
+{
+	FILE_ATTR_FLAGS f;
+	ntfs_inode *ni;
+	int err;
+
+	if (NVolReadOnly(v->vol))
+		return -EROFS;
+	ni = walk(v->vol, path, plen, &err);
+	if (!ni)
+		return -err;
+	if (ni->mft_no < FILE_first_user) {
+		ntfs_inode_close(ni);
+		return -EPERM;
+	}
+	f = ni->flags & ~(FILE_ATTR_HIDDEN | FILE_ATTR_SYSTEM |
+			FILE_ATTR_READONLY);
+	if (flags & NB_F_HIDDEN)
+		f |= FILE_ATTR_HIDDEN;
+	if (flags & NB_F_SYSTEM)
+		f |= FILE_ATTR_SYSTEM;
+	if (flags & NB_F_READONLY)
+		f |= FILE_ATTR_READONLY;
+	if (f != ni->flags) {
+		ni->flags = f;
+		ntfs_inode_update_times(ni, NTFS_UPDATE_CTIME);
+		NInoSetDirty(ni);
+		NInoFileNameSetDirty(ni);	/* the folder's index has them too */
+	}
+	errno = 0;
+	return ntfs_inode_close(ni) ? -err_or(EIO) : 0;
+}
+
 static void link_file(nb_volume *v, nb_file *f)
 {
 	f->v = v;

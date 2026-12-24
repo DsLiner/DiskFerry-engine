@@ -65,6 +65,10 @@ int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 		const uint16_t *dst_dir, int dlen, const uint16_t *name,
 		int nlen);
 
+/* Sets hidden, system and read-only (NB_F_*) as given, for a copy that is to
+ * look like its original; other bits are ignored. */
+int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags);
+
 /* expected_size < 0 when unknown. The file must not exist yet. */
 nb_file *nb_create(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen, int64_t expected_size, int *err);

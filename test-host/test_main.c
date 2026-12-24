@@ -397,6 +397,59 @@ static int path16(const char *p, uint16_t *o)
 	return u16(full, o, 512);
 }
 
+/* hidden, system and read-only, as a copy takes them over from its original */
+static void check_flags(const char *phase)
+{
+	static const struct { const char *path; uint32_t flags; int64_t mtime; } want[] = {
+		{ "flags/desktop.ini", NB_F_HIDDEN | NB_F_SYSTEM, 1700000021000LL },
+		{ "flags/read only.txt", NB_F_READONLY, 1700000022000LL },
+		{ "flags/plain again.txt", 0, 1700000023000LL },
+		{ "flags/own icon", NB_F_DIR | NB_F_READONLY, -1 },
+	};
+	uint16_t a[512];
+	uint32_t fl;
+	int64_t sz, mt;
+	int i, k, r;
+
+	L.n = 0;
+	r = nb_list(V, a, path16("flags", a), lst_cb, &L);
+	CHECK(r == 0 && L.n == 4, "[%s] list flags: %d, %d", phase, r, L.n);
+	for (i = 0; i < 4; i++) {
+		r = nb_stat(V, a, path16(want[i].path, a), &fl, &sz, &mt);
+		CHECK(r == 0 && fl == want[i].flags, "[%s] flags of %s: %d, %x",
+			phase, want[i].path, r, fl);
+		CHECK(want[i].mtime < 0 || mt == want[i].mtime, "[%s] mtime of %s: %lld",
+			phase, want[i].path, (long long)mt);
+		for (k = 0; k < L.n; k++)
+			if (!strcmp(L.names[k], want[i].path + 6))
+				CHECK(L.flags[k] == want[i].flags, "[%s] listed flags of %s: %x",
+					phase, want[i].path, L.flags[k]);
+	}
+}
+
+static int set_flags(const char *path, uint32_t flags)
+{
+	uint16_t a[512];
+
+	return nb_set_flags(V, a, path16(path, a), flags);
+}
+
+static void flags_test(void)
+{
+	CHECK(do_mkdir("flags") == 0, "mkdir flags");
+	CHECK(do_mkdir("flags/own icon") == 0, "mkdir own icon");
+	CHECK(write_file("flags/desktop.ini", 95, 21, 1, 100) == 0, "desktop.ini");
+	CHECK(write_file("flags/read only.txt", 9000, 22, 1, 4096) == 0, "read only");
+	CHECK(write_file("flags/plain again.txt", 10, 23, 1, 100) == 0, "plain");
+	CHECK(set_flags("flags/desktop.ini", NB_F_HIDDEN | NB_F_SYSTEM) == 0, "hide");
+	CHECK(set_flags("flags/read only.txt", NB_F_READONLY) == 0, "read-only");
+	CHECK(set_flags("flags/plain again.txt", NB_F_HIDDEN) == 0, "hide 2");
+	CHECK(set_flags("flags/plain again.txt", NB_F_DIR | NB_F_REPARSE) == 0, "show again");
+	CHECK(set_flags("flags/own icon", NB_F_READONLY) == 0, "folder");
+	CHECK(set_flags("flags/missing", 0) == -ENOENT, "missing");
+	check_flags("after setting");
+}
+
 static void workload(void)
 {
 	uint16_t a[512], b[512], c[256];
@@ -505,6 +558,8 @@ static void workload(void)
 	al = path16("del_dir/a", a); CHECK(nb_delete(V, a, al) == 0, "rm a");
 	al = path16("del_dir", a); CHECK(nb_delete(V, a, al) == 0, "rm del_dir");
 	mdel("del_dir/sub/b"); mdel("del_dir/sub"); mdel("del_dir/a"); mdel("del_dir");
+
+	flags_test();
 
 	verify_tree("after edits");
 }
@@ -844,6 +899,7 @@ int main(int argc, char **argv)
 	V = mount_first_ntfs(NB_MOUNT_RW);
 	if (V) {
 		verify_tree("after remount");
+		check_flags("after remount");
 		r = nb_umount(V);
 		CHECK(r == 0, "umount 2: %d", r);
 	}
@@ -853,6 +909,7 @@ int main(int argc, char **argv)
 	if (V) {
 		CHECK(nb_readonly_reason(V) == NB_RO_REQUESTED, "ro reason");
 		CHECK(do_mkdir("ro_test") == -EROFS, "mkdir on ro mount");
+		CHECK(set_flags("flags/desktop.ini", 0) == -EROFS, "flags on ro mount");
 		verify_tree("read-only");
 		nb_umount(V);
 	}
