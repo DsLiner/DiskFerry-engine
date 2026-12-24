@@ -943,6 +943,21 @@ int nb_mkdir(nb_volume *v, const uint16_t *dir, int dlen,
 	return -err;
 }
 
+/*
+ * A file that is being written has its inode in memory until it is closed.
+ * What is changed through a second one meanwhile would be lost then, or worse,
+ * the old entry would be written back over the new one.
+ */
+static int being_written(nb_volume *v, const ntfs_inode *ni)
+{
+	const nb_file *f;
+
+	for (f = v->files; f; f = f->next)
+		if (f->writable && f->ni->mft_no == ni->mft_no)
+			return 1;
+	return 0;
+}
+
 int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags)
 {
 	FILE_ATTR_FLAGS f;
@@ -954,9 +969,10 @@ int nb_set_flags(nb_volume *v, const uint16_t *path, int plen, uint32_t flags)
 	ni = walk(v->vol, path, plen, &err);
 	if (!ni)
 		return -err;
-	if (ni->mft_no < FILE_first_user) {
+	if (ni->mft_no < FILE_first_user || being_written(v, ni)) {
+		err = ni->mft_no < FILE_first_user ? EPERM : EBUSY;
 		ntfs_inode_close(ni);
-		return -EPERM;
+		return -err;
 	}
 	f = ni->flags & ~(FILE_ATTR_HIDDEN | FILE_ATTR_SYSTEM |
 			FILE_ATTR_READONLY);
@@ -1260,9 +1276,10 @@ static int delete_name(nb_volume *v, const uint16_t *path, int plen,
 	ni = walk(v->vol, path, plen, &err);
 	if (!ni)
 		return -err;
-	if (ni->mft_no < FILE_first_user) {
+	if (ni->mft_no < FILE_first_user || being_written(v, ni)) {
+		err = ni->mft_no < FILE_first_user ? EPERM : EBUSY;
 		ntfs_inode_close(ni);
-		return -EPERM;
+		return -err;
 	}
 	if (check_empty && is_dir(ni)) {
 		errno = 0;
@@ -1385,9 +1402,10 @@ int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 	if (!ni)
 		return -err;
 	inum = ni->mft_no;
+	err = inum < FILE_first_user ? EPERM : being_written(v, ni) ? EBUSY : 0;
 	ntfs_inode_close(ni);
-	if (inum < FILE_first_user)
-		return -EPERM;
+	if (err)
+		return -err;
 
 	dir_ni = walk(v->vol, dst_dir, dlen, &err);
 	if (!dir_ni)

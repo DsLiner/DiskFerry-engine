@@ -450,6 +450,55 @@ static void flags_test(void)
 	check_flags("after setting");
 }
 
+static int move(const char *from, const char *dir, const char *name)
+{
+	uint16_t a[512], d[512], n[256];
+	int al = path16(from, a), dl = path16(dir, d);
+
+	return nb_rename(V, a, al, d, dl, n, u16(name, n, 256));
+}
+
+/* While a file is written nothing else may change it: closing it would undo
+ * that, or worse, write back an entry that is no longer true. */
+static void busy_test(void)
+{
+	uint16_t a[512], d[512], n[32];
+	uint8_t buf[5000];
+	uint32_t fl;
+	int64_t sz, mt;
+	int al, dl, err = 0, r;
+	nb_file *f;
+
+	al = path16("flags/being written", a);
+	dl = path16("flags", d);
+	f = nb_create(V, d, dl, n, u16("being written", n, 32), sizeof(buf), &err);
+	CHECK(f != NULL, "create: %d", err);
+	if (!f)
+		return;
+	r = set_flags("flags/being written", NB_F_HIDDEN);
+	CHECK(r == -EBUSY, "flags of a file that is being written: %d", r);
+	r = move("flags/being written", "", "moved");
+	CHECK(r == -EBUSY, "moving it: %d", r);
+	r = nb_delete(V, a, al);
+	CHECK(r == -EBUSY, "deleting it: %d", r);
+	gen(24, 0, buf, sizeof(buf));
+	CHECK(nb_write(f, buf, sizeof(buf)) == 0, "write");
+	CHECK(nb_close(f, 1700000024000LL) == 0, "close");
+	madd("flags/being written", 0, sizeof(buf), 24);
+	r = set_flags("flags/being written", NB_F_HIDDEN);
+	CHECK(r == 0 && !nb_stat(V, a, al, &fl, &sz, &mt) && fl == NB_F_HIDDEN &&
+		sz == sizeof(buf), "flags afterwards: %d, %x", r, fl);
+	CHECK((r = move("flags/being written", "", "moved")) == 0, "moving it afterwards: %d", r);
+	mrename("flags/being written", "moved");
+	/* reading does not keep anyone from changing it */
+	f = nb_open(V, a, path16("moved", a), &err);
+	CHECK(f != NULL, "open: %d", err);
+	CHECK((r = set_flags("moved", 0)) == 0, "flags of an open file: %d", r);
+	if (f)
+		CHECK(nb_close(f, -1) == 0, "close 2");
+	CHECK(nb_stat(V, a, path16("moved", a), &fl, &sz, &mt) == 0 && fl == 0, "they last: %x", fl);
+}
+
 static void workload(void)
 {
 	uint16_t a[512], b[512], c[256];
@@ -560,6 +609,7 @@ static void workload(void)
 	mdel("del_dir/sub/b"); mdel("del_dir/sub"); mdel("del_dir/a"); mdel("del_dir");
 
 	flags_test();
+	busy_test();
 
 	verify_tree("after edits");
 }
@@ -732,14 +782,6 @@ static void scattered_test(void)
 		CHECK(nb_umount(V) == 0, "umount 2");
 	}
 	V = NULL;
-}
-
-static int move(const char *from, const char *dir, const char *name)
-{
-	uint16_t a[512], d[512], n[256];
-	int al = path16(from, a), dl = path16(dir, d);
-
-	return nb_rename(V, a, al, d, dl, n, u16(name, n, 256));
 }
 
 /* "Junction" in the top folder is a link to a folder elsewhere (mkjunction).

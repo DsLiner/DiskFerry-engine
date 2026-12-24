@@ -62,6 +62,8 @@ int nb_find_ci(nb_volume *v, const uint16_t *dir, int dlen,
 
 int nb_mkdir(nb_volume *v, const uint16_t *dir, int dlen,
 		const uint16_t *name, int nlen);
+/* Deleting, renaming and setting flags fail with EBUSY for a file that is
+ * still being written (nb_create ... nb_close). */
 int nb_delete(nb_volume *v, const uint16_t *path, int plen);
 int nb_rename(nb_volume *v, const uint16_t *src, int slen,
 		const uint16_t *dst_dir, int dlen, const uint16_t *name,
